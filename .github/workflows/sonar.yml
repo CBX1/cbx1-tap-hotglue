@@ -15,6 +15,7 @@ concurrency:
 jobs:
   sonar:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    # SonarQube is publicly reachable. This repo is public too, so PR code stays off our own runners.
     runs-on: ubuntu-latest
     name: Pytest coverage + SonarQube quality gate
     steps:
