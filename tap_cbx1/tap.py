@@ -6,7 +6,13 @@ from singer_sdk import Tap
 from singer_sdk import typing as th
 
 from tap_cbx1.client import CBX1Stream
-from tap_cbx1.constants import ORG_ID_KEY, CODE_KEY, PAGE_SIZE_KEY, DEFAULT_PAGE_SIZE
+from tap_cbx1.constants import (
+    CODE_KEY,
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+    ORG_ID_KEY,
+    PAGE_SIZE_KEY,
+)
 from tap_cbx1.streams import AccountStream, ContactStream
 
 STREAM_TYPES = [
@@ -38,7 +44,10 @@ class TapCBX1(Tap):
             th.IntegerType,
             required=False,
             default=DEFAULT_PAGE_SIZE,
-            description="Records per page for keyset pagination (default 500).",
+            description=(
+                f"Records per page for keyset pagination. Defaults to {DEFAULT_PAGE_SIZE} "
+                f"and caps larger values at {MAX_PAGE_SIZE}."
+            ),
         ),
     ).to_dict()
 

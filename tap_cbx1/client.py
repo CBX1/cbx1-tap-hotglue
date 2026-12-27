@@ -16,6 +16,7 @@ from tap_cbx1.constants import (
     HOTGLUE_PRINCIPAL_ID,
     PAGE_SIZE_KEY,
     DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
 )
 
 _TToken = TypeVar("_TToken")
@@ -43,17 +44,12 @@ class CBX1Stream(RESTStream):
 
     @property
     def page_size(self) -> int:
-        """Records per page, configurable via the ``page_size`` setting.
-
-        Keyset pagination has no per-page ``skip`` cost, so a larger page is not
-        more expensive on the backend — it simply cuts the number of round-trips
-        (200k records: ~400 requests at 500 vs ~20k at 10). Falls back to
-        ``DEFAULT_PAGE_SIZE`` on a missing/invalid value.
-        """
+        """Use the same effective size for requests and short-page detection."""
         try:
-            return int(self.config.get(PAGE_SIZE_KEY, DEFAULT_PAGE_SIZE))
-        except (TypeError, ValueError):
+            size = int(self.config.get(PAGE_SIZE_KEY, DEFAULT_PAGE_SIZE))
+        except (TypeError, ValueError, OverflowError):
             return DEFAULT_PAGE_SIZE
+        return min(size, MAX_PAGE_SIZE) if size > 0 else DEFAULT_PAGE_SIZE
 
     @property
     def authenticator(self) -> TapCBX1Auth:
@@ -103,11 +99,11 @@ class CBX1Stream(RESTStream):
 
         Returns:
             - ``None`` for a clean end of the window: the backend flags ``last``,
-              or returns a short page (``len(content) < page_size``).
-            - the next ``cursor`` token when a full page reports more data.
+              or a legacy response returns a short page without a cursor.
+            - the next ``cursor`` token, even if mapping removed every record on the page.
 
         Raises:
-            RuntimeError: a full page reports it is NOT the last page yet carries no
+            RuntimeError: the cursor repeats, or a full non-final page carries no
                 cursor. Terminating here would let the bookmark advance to ~now()
                 and silently drop the unread older tail — the signature of an
                 older/non-keyset backend (rolling deploy / rollback). Fail loudly so
@@ -123,9 +119,8 @@ class CBX1Stream(RESTStream):
 
         cursor = page_data.get('cursor')
         if cursor:
-            # A short page alongside a cursor still means nothing follows it.
-            if len(content) < self.page_size:
-                return None
+            if cursor == previous_token:
+                raise RuntimeError("Egestion cursor did not advance")
             return cursor
 
         # No cursor and not flagged last: a short/empty page means we are done

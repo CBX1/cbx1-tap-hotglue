@@ -8,3 +8,4 @@ HOTGLUE_PRINCIPAL_ID = "HOTGLUE_PRINCIPAL_ID"
 # larger page just cuts round-trips without making any page more expensive.
 PAGE_SIZE_KEY = "page_size"
 DEFAULT_PAGE_SIZE = 100
+MAX_PAGE_SIZE = 1000
