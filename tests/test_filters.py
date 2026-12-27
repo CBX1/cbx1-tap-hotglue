@@ -41,10 +41,7 @@ def _rec(updated_by, _id="id", updated_at="2026-01-01T00:00:00.000Z"):
 
 
 def _full_page(updated_by, prefix):
-    """A full page (len == PAGE_SIZE) of identically-authored records.
-
-    Non-final pages must be full; a short page is itself a terminal signal.
-    """
+    """A full page (len == PAGE_SIZE) of identically-authored records."""
     return [_rec(updated_by, f"{prefix}{i}") for i in range(PAGE_SIZE)]
 
 
@@ -172,11 +169,13 @@ def _run_stream(pages=None, *, transport=None, stream_state=None, replication_ke
     obj.get_starting_time = lambda ctx: start_date
     obj.states = []
     obj.sent_cursors = []
+    obj.sent_sizes = []
     obj.last_body = None
 
     def _prepare(context, next_page_token):
         body = CBX1Stream.prepare_request_payload(obj, context, next_page_token)
         obj.sent_cursors.append(body["cursor"])
+        obj.sent_sizes.append(body["pageSize"])
         obj.last_body = body
         return f"req-{next_page_token}"
 
@@ -351,6 +350,48 @@ def test_resume_reads_only_remainder_against_pinned_window(monkeypatch):
     assert "window_end" not in obj.stream_state
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [(None, 100), (0, 100), (-1, 100), (500, 500), (1000, 1000), (1001, 1000), ("2000", 1000)],
+)
+def test_configured_page_size_respects_the_backend_limit(configured, expected):
+    config = SimpleNamespace(config={"page_size": configured})
+    assert _cbx1().page_size.fget(config) == expected
+
+
+def test_page_size_schema_matches_the_effective_default(monkeypatch):
+    monkeypatch.setenv("BASE_URL", "http://example.invalid/")
+    from tap_cbx1.tap import TapCBX1
+
+    definition = TapCBX1.config_jsonschema["properties"]["page_size"]
+    assert definition["default"] == _cbx1().page_size.fget(SimpleNamespace(config={}))
+    assert "1000" in definition["description"]
+
+
+@pytest.mark.parametrize("mapped", [1000, 999, 0])
+def test_large_config_continues_after_a_full_backend_page(monkeypatch, mapped):
+    monkeypatch.delenv("HOTGLUE_PRINCIPAL_ID", raising=False)
+    config = SimpleNamespace(config={"page_size": 5000})
+    stream = _run_stream(
+        [
+            {"records": [_rec("other", str(i)) for i in range(mapped)], "cursor": "next", "last": False},
+            {"records": [_rec("other", "1000")], "last": True},
+        ],
+        page_size=_cbx1().page_size.fget(config),
+        start_date=parse("2026-01-01T00:00:00Z"),
+    )
+
+    records = list(stream.request_records(context=None))
+
+    assert [r["id"] for r in records] == [str(i) for i in range(mapped)] + ["1000"]
+    assert stream.sent_cursors == ["", "next"]
+    assert stream.sent_sizes == [1000, 1000]
+    assert stream.states[0]["cursor"] == "next"
+    assert "cursor" not in stream.states[-1]
+    assert "replication_key_value" not in stream.states[0]
+    assert stream.stream_state["replication_key_value"] == stream.last_body["filters"]["updatedAt"]["endValue"]
+
+
 def test_completion_advances_watermark_to_pinned_window(monkeypatch):
     """Acceptance: on full window completion the watermark advances to the pinned
     window upper bound (== the endValue actually sent) and the cursor is cleared."""
@@ -410,9 +451,24 @@ def test_next_page_token_terminates_on_short_page_without_cursor():
     assert _token_for(page) is None
 
 
-def test_next_page_token_terminates_on_short_page_with_cursor():
+def test_next_page_token_uses_the_cursor_after_a_short_mapped_page():
     page = {"content": [_rec("other", "a")], "last": False, "cursor": "still-here"}
-    assert _token_for(page) is None
+    assert _token_for(page) == "still-here"
+
+
+def test_repeated_cursor_cannot_commit_the_window(monkeypatch):
+    monkeypatch.delenv("HOTGLUE_PRINCIPAL_ID", raising=False)
+    stream = _run_stream([
+        {"records": [], "cursor": "stuck", "last": False},
+        {"records": [_rec("other")], "cursor": "stuck", "last": False},
+    ])
+
+    with pytest.raises(RuntimeError, match="did not advance"):
+        next(stream.request_records(context=None))
+
+    assert stream.sent_cursors == ["", "stuck"]
+    assert stream.stream_state["cursor"] == "stuck"
+    assert "replication_key_value" not in stream.stream_state
 
 
 def test_next_page_token_terminates_on_empty_page():

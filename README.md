@@ -53,7 +53,7 @@ CLI entry point (pyproject): `tap-cbx1 = 'tap_cbx1.tap:TapCBX1.cli'`.
 
 - `Code` + `OrgId` (required): access-key credentials for CBX1 IDM, from the tenant's Descope access key setup (ask in #eng-crm-self-serve for QA-tenant credentials). The auth flow GETs `{BASE_URL}api/g/v1/auth/tokens` with `authenticationType=ACCESS_KEY` and receives a `sessionToken` (JWT, `maxAge` default 30 days). The token and `expires_in` are **written back into the config file** (`AccessToken` key) — write-only bookkeeping: nothing reads them back, and every fresh process re-authenticates (the token is only reused in-memory within one run). It's why local `config.json` files grow extra keys after a run; never commit those.
 - `CRMSystem` (required at runtime): interpolated into both the list endpoint and the schema endpoint paths.
-- `page_size` (optional, default 100): keyset pagination page size. Larger is cheap (no skip cost); HotGlue prod configs use 500.
+- `page_size` (optional, default 100): records per keyset page. The tap requests at most 1,000 records per page and follows the cursor to read the rest. Use an integer. An omitted setting or a nonpositive integer uses 100. A setting of 500 still requests 500.
 - `start_date` (optional): initial lower bound for the replication window when no state exists.
 
 ## Environment variables
@@ -80,6 +80,8 @@ Copy `.env.example` to `.env` for local runs.
 **Durable intra-run resume.** After each page's records are emitted, `(cursor, window_end)` is persisted to Singer state. A run that dies partway resumes from that cursor against the same window. On clean window completion the run-to-run watermark (`replication_key_value`) advances to the pinned upper bound and the cursor is cleared.
 
 **Manual watermark.** The SDK's record-driven high-watermark is disabled (`_increment_stream_state` returns None) because it assumes ASC ordering; with DESC it would commit the newest `updatedAt` on a partial run and silently skip the unread tail.
+
+**Mapped pages.** A keyset cursor tracks source rows. Mapping can leave fewer output records or even an empty page. Follow the cursor until `last=true`. A cursor that repeats immediately fails the sync before that page advances state.
 
 **Fail-loud invariant.** A full page with no cursor and `last != true` raises `RuntimeError` instead of terminating: terminating would record false progress and drop the unread remainder (signature of a non-keyset backend build during a rolling deploy).
 
